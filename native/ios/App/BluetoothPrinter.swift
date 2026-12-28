@@ -118,10 +118,17 @@ enum BLEUARTProfile: CaseIterable {
         if peripheral != nil { fail(PrintFailure("Bluetooth connection closed")) }
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let name = (peripheral.name ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "").lowercased()
-        guard name.contains("pps1") || name.contains("s1_") || name.contains("luck") else { return }
+        // Either name may identify the printer: the cached GAP name or the advertised one.
+        let names = [peripheral.name, advertisementData[CBAdvertisementDataLocalNameKey] as? String]
+        guard names.contains(where: { Self.isSupportedName($0 ?? "") }) else { return }
         if !devices.contains(where: { $0.identifier == peripheral.identifier }) { devices.append(peripheral) }
         if selectedDevice == nil, settings.savedPrinter?.id == peripheral.identifier { selectedDevice = peripheral }
+    }
+    /// Name fragments of printers that speak this protocol, including rebrands such as the Seznik MiniX
+    /// (advertised as `Seznik MiniX_XXXX_LE`).
+    nonisolated static func isSupportedName(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return ["pps1", "s1_", "luck", "seznik", "minix_"].contains { lowered.contains($0) }
     }
     /// Ends the link once a job has finished, so the printer leaves its connected (blue) state.
     private func closeAfterJob() {
