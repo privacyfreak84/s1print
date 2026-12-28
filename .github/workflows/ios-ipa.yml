@@ -1,0 +1,46 @@
+name: iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['native/ios/**', 'rust/**', 'scripts/build-ios-rust.py', '.github/workflows/ios-ipa.yml']
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - run: brew install xcodegen
+      - run: python3 scripts/build-ios-rust.py
+      - run: xcodegen generate --spec native/ios/project.yml
+      # Debug keeps the send-strategy picker, useful if a printer misbehaves.
+      - name: Build for iPhone (unsigned)
+        run: >
+          xcodebuild -project native/ios/S1Print.xcodeproj -scheme S1Print -configuration Debug
+          -destination 'generic/platform=iOS' -derivedDataPath build/device
+          CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
+      # An ad-hoc signature carries the entitlements, so the sideloader knows to request the App Group.
+      - name: Package IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/device/Build/Products/Debug-iphoneos/S1Print.app build/ipa/Payload/
+          APP=build/ipa/Payload/S1Print.app
+          codesign -f -s - --entitlements native/ios/ShareExtension/S1PrintShare.entitlements "$APP/PlugIns/S1PrintShare.appex"
+          codesign -f -s - --entitlements native/ios/App/S1Print.entitlements "$APP"
+          (cd build/ipa && zip -qry ../S1Print.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: S1Print-ipa
+          path: build/S1Print.ipa
+      # Runs after the upload, so a simulator problem never costs you the IPA.
+      - name: Simulator tests
+        run: |
+          ID=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcodebuild -project native/ios/S1Print.xcodeproj -scheme S1Print \
+            -destination "platform=iOS Simulator,id=$ID" -parallel-testing-enabled NO \
+            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
