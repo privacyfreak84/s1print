@@ -18,14 +18,42 @@ struct PrintFailure: LocalizedError {
 
 /// A complete batch becomes visible only after every file and the manifest have been copied.
 struct Inbox {
-    static let group = "group.com.factadte.s1printer"
+    static let declaredGroup = "group.com.factadte.s1printer"
+    /// Sideloading tools re-sign with the user's own team and rename the App Group, so look it up at run time.
+    static let group: String = {
+        var candidates = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let profile = try? Data(contentsOf: url) {
+            candidates += provisionedGroups(profile)
+        }
+        return pickGroup(candidates) {
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+        }
+    }()
+    /// The declared group when usable; otherwise the first usable candidate, preferring our own name.
+    /// The order is deterministic so the app and the share extension agree.
+    static func pickGroup(_ candidates: [String], usable: (String) -> Bool) -> String {
+        if usable(declaredGroup) { return declaredGroup }
+        let ours = candidates.filter { $0.contains("s1print") }.sorted()
+        let others = candidates.filter { !$0.contains("s1print") }.sorted()
+        return (ours + others).first(where: usable) ?? declaredGroup
+    }
+    /// App Groups listed in a provisioning profile (a signed blob with an XML plist inside).
+    static func provisionedGroups(_ profile: Data) -> [String] {
+        guard let start = profile.range(of: Data("<?xml".utf8)),
+              let end = profile.range(of: Data("</plist>".utf8), in: start.lowerBound..<profile.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: profile.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else { return [] }
+        return entitlements["com.apple.security.application-groups"] as? [String] ?? []
+    }
     static let maximumBytes = 64 * 1024 * 1024
     let root: URL
     init(root: URL) { self.root = root }
     static func shared() throws -> Inbox {
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
-            throw PrintFailure("Shared document storage is unavailable. Please reinstall S1Print.")
-        }
+        // Without a usable App Group, each process keeps a private inbox: importing and printing still work.
+        let container = try FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+            ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return Inbox(root: container.appendingPathComponent("Inbox", isDirectory: true))
     }
     func batches() throws -> [InboxBatch] {
